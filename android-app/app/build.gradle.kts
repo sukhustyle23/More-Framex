@@ -79,6 +79,8 @@ android {
         abortOnError = true
         warningsAsErrors = false
         checkReleaseBuilds = true
+        htmlReport = true
+        xmlReport = true
     }
 
     packaging {
