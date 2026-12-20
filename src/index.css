@@ -1,0 +1,74 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    text-rendering: optimizeLegibility;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  *:focus-visible {
+    outline: 2px solid #0284c7;
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+/* Custom hairline range sliders for processing controls */
+input[type="range"].fx-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: 9999px;
+  background: rgb(203 213 225);
+}
+
+.dark input[type="range"].fx-slider {
+  background: rgb(51 65 85);
+}
+
+input[type="range"].fx-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #0284c7;
+  cursor: pointer;
+  border: 2px solid #ffffff;
+}
+
+.dark input[type="range"].fx-slider::-webkit-slider-thumb {
+  background: #38bdf8;
+  border: 2px solid #0f172a;
+}
+
+input[type="range"].fx-slider::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: #0284c7;
+  cursor: pointer;
+  border: 2px solid #ffffff;
+}
+
+.dark input[type="range"].fx-slider::-moz-range-thumb {
+  background: #38bdf8;
+  border: 2px solid #0f172a;
+}

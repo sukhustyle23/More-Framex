@@ -1,0 +1,6 @@
+{
+  "name": "More FrameX",
+  "description": "More FrameX by Thewayyer — video frame interpolation, live screen capture processing, device diagnostics, and native Android source companion.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

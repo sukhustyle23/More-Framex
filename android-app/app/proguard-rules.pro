@@ -1,0 +1,2 @@
+-keep class com.thewayyer.moreframex.domain.** { *; }
+-dontwarn org.jetbrains.annotations.**

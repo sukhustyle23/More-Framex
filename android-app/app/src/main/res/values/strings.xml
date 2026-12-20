@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">More FrameX</string>
+    <string name="capture_channel_name">Live Screen Capture</string>
+    <string name="capture_channel_desc">Shown while More FrameX is actively capturing and processing screen frames.</string>
+</resources>
