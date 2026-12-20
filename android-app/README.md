@@ -12,21 +12,22 @@ Minimum SDK: **API 26 (Android 8.0)** · Compile/Target SDK: **API 35**
 - **Update Architecture (`data/update/`)**: HTTPS-only manifest checker with offline safety and semver comparison. No silent auto-installs.
 
 ## Build & Download APK via GitHub Actions
-1. Push the contents of `android-app/` to a GitHub repository.
-2. Open the **Actions** tab and run **Android Build & APK** (or push to `main`).
+1. Push the repository to GitHub. The root workflow **`.github/workflows/main.yml`** automatically detects `android-app/` (or `.` if `android-app/` is pushed as its own repo root), verifies the Gradle 8.9 wrapper, runs unit tests and lint, builds and verifies the debug APK, and uploads artifacts.
+   *(A standalone workflow is also kept at `android-app/.github/workflows/android-build.yml`.)*
+2. Open the **Actions** tab and run **More FrameX Android Build & APK** (or push to `main` / `master`).
 3. When the workflow succeeds, download `MoreFrameX-debug-apk` (contains `MoreFrameX-debug.apk`) and `MoreFrameX-reports`.
-4. To build a **signed release APK**, configure repository secrets:
+4. To build a **signed release APK**, configure all 4 repository secrets:
    - `KEYSTORE_BASE64`
    - `KEYSTORE_PASSWORD`
    - `KEY_ALIAS`
    - `KEY_PASSWORD`
 
 ## Local Build (Android Studio / CLI)
-Requires JDK 17, Android SDK Platform 35, and Gradle 8.9:
+Requires JDK 17 and Android SDK Platform 35 (uses the included, SHA-256 verified Gradle 8.9 wrapper):
 ```bash
-gradle testDebugUnitTest
-gradle lintDebug
-gradle assembleDebug
+./gradlew testDebugUnitTest
+./gradlew lintDebug
+./gradlew assembleDebug
 ```
 Output: `app/build/outputs/apk/debug/app-debug.apk`.
 

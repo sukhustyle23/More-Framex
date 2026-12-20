@@ -1,71 +1,214 @@
-name: More FrameX Android Build
+name: More FrameX Android Build & APK
 
 on:
-  workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    name: Build Android APK
+  android-build:
+    name: Build, Test, Lint & Package APK
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
-      - name: Checkout source
-        uses: actions/checkout@v7
+      - name: Check out repository
+        uses: actions/checkout@v4
 
-      - name: Setup Java
-        uses: actions/setup-java@v6
+      - name: Detect native Android Gradle project directory
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR=""
+
+          if [[ -f "settings.gradle.kts" || -f "settings.gradle" ]]; then
+            PROJECT_DIR="."
+          else
+            MATCH=$(find . -maxdepth 4 \
+              -not -path "./.git/*" \
+              -not -path "./node_modules/*" \
+              -not -path "./dist/*" \
+              \( -name "settings.gradle.kts" -o -name "settings.gradle" \) \
+              | sort | head -n 1 || true)
+            if [[ -n "$MATCH" ]]; then
+              PROJECT_DIR=$(dirname "$MATCH")
+            fi
+          fi
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            echo "::error::No native Android Gradle project (settings.gradle or settings.gradle.kts) found in this repository."
+            echo "Top-level directory contents:"
+            ls -la
+            exit 1
+          fi
+
+          if [[ "$PROJECT_DIR" != "." ]]; then
+            PROJECT_DIR="${PROJECT_DIR#./}"
+          fi
+
+          if [[ ! -f "$PROJECT_DIR/build.gradle.kts" && ! -f "$PROJECT_DIR/build.gradle" ]]; then
+            echo "::error::Found settings.gradle(.kts) in '$PROJECT_DIR' but no build.gradle(.kts) alongside it."
+            exit 1
+          fi
+
+          echo "Detected Android project directory: $PROJECT_DIR"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Gradle wrapper integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          DIR="${{ steps.detect.outputs.project_dir }}"
+          MISSING=()
+
+          for f in "gradlew" "gradlew.bat" "gradle/wrapper/gradle-wrapper.jar" "gradle/wrapper/gradle-wrapper.properties"; do
+            if [[ ! -f "$DIR/$f" ]]; then
+              MISSING+=("$DIR/$f")
+            fi
+          done
+
+          if [[ ${#MISSING[@]} -gt 0 ]]; then
+            echo "::error::Incomplete Gradle wrapper in '$DIR'. Missing files:"
+            for m in "${MISSING[@]}"; do
+              echo "  - $m"
+            done
+            exit 1
+          fi
+
+          chmod +x "$DIR/gradlew"
+          echo "Gradle wrapper files verified in $DIR:"
+          grep -E "^distributionUrl=|^distributionSha256Sum=" "$DIR/gradle/wrapper/gradle-wrapper.properties" || true
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - name: Set up Android SDK (API 35)
+        uses: android-actions/setup-android@v3
 
-      - name: Install SDK packages
-        run: |
-          sdkmanager --install "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          yes | sdkmanager --licenses || true
-
-      - name: Find Android project
+      - name: Install required Android SDK components
         shell: bash
         run: |
-          if [ -f android-app/gradlew ]; then
-            echo "PROJECT_DIR=android-app" >> "$GITHUB_ENV"
-          elif [ -f gradlew ]; then
-            echo "PROJECT_DIR=." >> "$GITHUB_ENV"
-          else
-            echo "ERROR: Gradle wrapper not found"
-            exit 1
-          fi
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Build and test
-        shell: bash
-        run: |
-          cd "$PROJECT_DIR"
-          chmod +x gradlew
-          ./gradlew --no-daemon test lint assembleDebug
-
-      - name: Find APK
-        shell: bash
-        run: |
-          APK=$(find "$PROJECT_DIR" -type f -path '*/build/outputs/apk/debug/*.apk' | head -n 1)
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK not generated"
-            exit 1
-          fi
-          echo "APK_PATH=$APK" >> "$GITHUB_ENV"
-          ls -lh "$APK"
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v7
+      - name: Configure Gradle caching & wrapper validation
+        uses: gradle/actions/setup-gradle@v4
         with:
-          name: MoreFrameX-Android-APK
-          path: ${{ env.APK_PATH }}
+          validate-wrappers: true
+
+      - name: Print Gradle & Java versions
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: ./gradlew --no-daemon --version
+
+      - name: Resolve dependencies & run unit tests
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
+
+      - name: Run Android Lint
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: ./gradlew --no-daemon --stacktrace lintDebug
+
+      - name: Build Debug APK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Verify Debug APK exists, size & package name
+        id: verify_apk
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | sort | head -n 1 || true)
+          if [[ -z "$APK_PATH" || ! -s "$APK_PATH" ]]; then
+            echo "::error::Debug APK was not generated or is empty under app/build/outputs/apk/debug/."
+            ls -la app/build/outputs/apk/debug/ 2>&1 || true
+            exit 1
+          fi
+
+          NAMED_APK="app/build/outputs/apk/debug/MoreFrameX-debug.apk"
+          if [[ "$APK_PATH" != "$NAMED_APK" ]]; then
+            cp "$APK_PATH" "$NAMED_APK"
+          fi
+
+          SIZE_BYTES=$(stat -c%s "$NAMED_APK")
+          echo "Verified Debug APK: $NAMED_APK (${SIZE_BYTES} bytes)"
+          echo "debug_apk_path=${{ steps.detect.outputs.project_dir }}/$NAMED_APK" >> "$GITHUB_OUTPUT"
+
+          AAPT2="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0/aapt2"
+          if [[ -x "$AAPT2" ]]; then
+            BADGING=$("$AAPT2" dump badging "$NAMED_APK" | head -n 3)
+            echo "$BADGING"
+            echo "$BADGING" | grep -q "name='com.thewayyer.moreframex" || {
+              echo "::error::Unexpected APK package name! Expected com.thewayyer.moreframex(.debug)."
+              exit 1
+            }
+          else
+            echo "::warning::aapt2 not found at $AAPT2; skipped APK package badging check."
+          fi
+
+      - name: Decode Release Keystore (only if all signing secrets are configured)
+        id: signing
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" || -z "${KEYSTORE_PASSWORD:-}" || -z "${KEY_ALIAS:-}" || -z "${KEY_PASSWORD:-}" ]]; then
+            echo "Release signing secrets are not fully configured; skipping signed release APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
+          cat <<EOF > keystore.properties
+          storeFile=release.jks
+          storePassword=${KEYSTORE_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          keyPassword=${KEY_PASSWORD}
+          EOF
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Build Signed Release APK (when signing secrets exist)
+        if: steps.signing.outputs.signed == 'true'
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: Upload Debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoreFrameX-debug-apk
+          path: ${{ steps.verify_apk.outputs.debug_apk_path }}
           if-no-files-found: error
-          retention-days: 14
+
+      - name: Upload Signed Release APK artifact
+        if: steps.signing.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoreFrameX-release-apk
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload Unit Test & Lint Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MoreFrameX-reports
+          path: |
+            ${{ steps.detect.outputs.project_dir }}/app/build/reports/tests/testDebugUnitTest/
+            ${{ steps.detect.outputs.project_dir }}/app/build/test-results/testDebugUnitTest/
+            ${{ steps.detect.outputs.project_dir }}/app/build/reports/lint-results-debug.html
+            ${{ steps.detect.outputs.project_dir }}/app/build/reports/lint-results-debug.xml
+          if-no-files-found: warn

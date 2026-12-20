@@ -1,4 +1,4 @@
-name: Android Build & APK
+name: Android Build & APK (Standalone android-app Repo)
 
 on:
   push:
@@ -7,54 +7,91 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Verify Gradle wrapper integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in "gradlew" "gradlew.bat" "gradle/wrapper/gradle-wrapper.jar" "gradle/wrapper/gradle-wrapper.properties"; do
+            if [[ ! -f "$f" ]]; then
+              echo "::error::Missing required Gradle wrapper file: $f"
+              exit 1
+            fi
+          done
+          chmod +x gradlew
+
+      - name: Set up JDK 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK (API 35)
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK components
+        shell: bash
         run: |
-          yes | sdkmanager --licenses
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null
           sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 
-      - name: Set up Gradle 8.9
+      - name: Configure Gradle caching & wrapper validation
         uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.9"
+          validate-wrappers: true
 
       - name: Run unit tests
-        run: gradle testDebugUnitTest
+        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest
 
       - name: Run Android Lint
-        run: gradle lintDebug
+        run: ./gradlew --no-daemon --stacktrace lintDebug
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: ./gradlew --no-daemon --stacktrace assembleDebug
 
-      - name: Prepare Debug APK artifact name
-        run: cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/MoreFrameX-debug.apk
+      - name: Verify & rename Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          if [[ ! -s "$APK_PATH" ]]; then
+            echo "::error::Debug APK missing or empty at $APK_PATH"
+            exit 1
+          fi
+          cp "$APK_PATH" app/build/outputs/apk/debug/MoreFrameX-debug.apk
+          echo "APK size: $(stat -c%s app/build/outputs/apk/debug/MoreFrameX-debug.apk) bytes"
+          AAPT2="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0/aapt2"
+          if [[ -x "$AAPT2" ]]; then
+            "$AAPT2" dump badging app/build/outputs/apk/debug/MoreFrameX-debug.apk | head -n 3
+          fi
 
       - name: Decode Release Keystore (if configured)
         id: signing
-        if: env.KEYSTORE_BASE64 != ''
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        shell: bash
         run: |
+          set -euo pipefail
+          if [[ -z "${KEYSTORE_BASE64:-}" || -z "${KEYSTORE_PASSWORD:-}" || -z "${KEY_ALIAS:-}" || -z "${KEY_PASSWORD:-}" ]]; then
+            echo "Release signing secrets are not fully configured; skipping signed release APK."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           echo "$KEYSTORE_BASE64" | base64 --decode > app/release.jks
           cat <<EOF > keystore.properties
           storeFile=release.jks
@@ -66,7 +103,7 @@ jobs:
 
       - name: Build Signed Release APK (when secrets exist)
         if: steps.signing.outputs.signed == 'true'
-        run: gradle assembleRelease
+        run: ./gradlew --no-daemon --stacktrace assembleRelease
 
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
@@ -90,4 +127,7 @@ jobs:
           name: MoreFrameX-reports
           path: |
             app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
             app/build/reports/lint-results-debug.html
+            app/build/reports/lint-results-debug.xml
+          if-no-files-found: warn
