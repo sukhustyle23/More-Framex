@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="More FrameX by Thewayyer Light Logo">
+  <defs>
+    <linearGradient id="plateGradL" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="320" fill="#F8FAFC"/>
+  <g transform="translate(88, 68)">
+    <rect x="0" y="0" width="184" height="184" rx="40" fill="#0F172A"/>
+    <rect x="34" y="54" width="76" height="64" rx="10" fill="#0F2942" fill-opacity="0.7" stroke="#38BDF8" stroke-opacity="0.4" stroke-width="4"/>
+    <rect x="54" y="42" width="76" height="64" rx="10" fill="#0C4A6E" fill-opacity="0.85" stroke="#38BDF8" stroke-opacity="0.7" stroke-width="4"/>
+    <rect x="74" y="30" width="76" height="64" rx="10" fill="url(#plateGradL)"/>
+    <path d="M97 47 L127 77 M127 47 L97 77" stroke="#F8FAFC" stroke-width="8" stroke-linecap="round"/>
+    <line x1="40" y1="146" x2="128" y2="146" stroke="#38BDF8" stroke-width="5" stroke-linecap="round"/>
+    <polygon points="134,139 148,146 134,153" fill="#38BDF8"/>
+  </g>
+  <text x="316" y="168" font-family="'Plus Jakarta Sans', 'Inter', Arial, sans-serif" font-size="94" font-weight="800" fill="#0F172A" letter-spacing="-2.5">More Frame<tspan fill="#0284C7">X</tspan></text>
+  <text x="320" y="218" font-family="'IBM Plex Mono', monospace" font-size="24" font-weight="600" fill="#475569" letter-spacing="6">BY THEWAYYER</text>
+</svg>

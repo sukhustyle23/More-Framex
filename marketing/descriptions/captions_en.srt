@@ -1,0 +1,35 @@
+1
+00:00:00,200 --> 00:00:02,900
+More FrameX by Thewayyer
+
+2
+00:00:03,100 --> 00:00:06,900
+Native Android video interpolation, live preview, and honest diagnostics.
+
+3
+00:00:07,100 --> 00:00:10,900
+Import local videos and inspect real resolution, codec, and duration metadata.
+
+4
+00:00:11,100 --> 00:00:15,900
+Genuine block-matching motion compensation — never simple frame duplication.
+
+5
+00:00:16,100 --> 00:00:20,900
+4K UHD and 120 FPS presets gated by real device MediaCodec capabilities.
+
+6
+00:00:21,100 --> 00:00:24,900
+Adjust brightness, contrast, saturation, sharpness, and spatial noise reduction.
+
+7
+00:00:25,100 --> 00:00:28,900
+Live screen preview powered by Android MediaProjection foreground service.
+
+8
+00:00:29,100 --> 00:00:33,900
+On-device benchmarks, RAM and thermal info, plus Redmi Y1 Safe Mode.
+
+9
+00:00:34,100 --> 00:00:37,800
+More FrameX by Thewayyer — Verify every frame. Built for Android.
