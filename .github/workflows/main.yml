@@ -167,19 +167,33 @@ jobs:
           echo "Verified Debug APK path: $FULL_REL_PATH"
           echo "Verified Debug APK size: ${SIZE_BYTES} bytes"
 
-          AAPT2="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0/aapt2"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKANALYZER="${SDK_ROOT}/cmdline-tools/latest/bin/apkanalyzer"
+          AAPT2="${SDK_ROOT}/build-tools/35.0.0/aapt2"
+          PKG_NAME=""
+
           if [[ -x "$AAPT2" ]]; then
             BADGING=$("$AAPT2" dump badging "$NAMED_APK")
-            PKG_LINE=$(echo "$BADGING" | grep "^package:" | head -n 1 || true)
+            PKG_LINE=$(sed -n '/^package:/{p;q;}' <<< "$BADGING")
             echo "$PKG_LINE"
-            PKG_NAME=$(echo "$PKG_LINE" | sed -n "s/.*name='\([^']*\)'.*/\1/p")
-            echo "Verified APK package name: $PKG_NAME"
-            if [[ "$PKG_NAME" != "com.thewayyer.moreframex" && "$PKG_NAME" != "com.thewayyer.moreframex.debug" ]]; then
-              echo "::error::Unexpected APK package name '$PKG_NAME'. Expected 'com.thewayyer.moreframex' (or '.debug' suffix for debug builds)."
-              exit 1
+            PKG_NAME=$(sed -nE "s/^package:[[:space:]]+name='([^']+)'.*/\1/p" <<< "$PKG_LINE")
+            if [[ -z "$PKG_NAME" ]]; then
+              PKG_NAME=$(sed -nE 's/^package:[[:space:]]+name="([^"]+)".*/\1/p' <<< "$PKG_LINE")
             fi
-          else
-            echo "::error::aapt2 not found at $AAPT2; cannot verify APK package name."
+          fi
+
+          if [[ -z "$PKG_NAME" && -x "$APKANALYZER" ]]; then
+            PKG_NAME=$("$APKANALYZER" manifest application-id "$NAMED_APK" | tr -d '[:space:]')
+          fi
+
+          if [[ -z "$PKG_NAME" ]]; then
+            echo "::error::Could not determine APK package name using aapt2 or apkanalyzer."
+            exit 1
+          fi
+
+          echo "Detected APK package name: $PKG_NAME"
+          if [[ "$PKG_NAME" != "com.thewayyer.moreframex" && "$PKG_NAME" != "com.thewayyer.moreframex.debug" ]]; then
+            echo "::error::Unexpected APK package name '$PKG_NAME'. Expected 'com.thewayyer.moreframex' (or 'com.thewayyer.moreframex.debug' for debug builds)."
             exit 1
           fi
 
@@ -303,13 +317,31 @@ jobs:
             exit 1
           fi
           echo "Verified Release APK: $REL_APK ($(stat -c%s "$REL_APK") bytes)"
-          AAPT2="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0/aapt2"
-          if [[ ! -x "$AAPT2" ]]; then
-            echo "::error::aapt2 not found at $AAPT2; cannot verify release APK package name."
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKANALYZER="${SDK_ROOT}/cmdline-tools/latest/bin/apkanalyzer"
+          AAPT2="${SDK_ROOT}/build-tools/35.0.0/aapt2"
+          PKG_NAME=""
+
+          if [[ -x "$AAPT2" ]]; then
+            BADGING=$("$AAPT2" dump badging "$REL_APK")
+            PKG_LINE=$(sed -n '/^package:/{p;q;}' <<< "$BADGING")
+            echo "$PKG_LINE"
+            PKG_NAME=$(sed -nE "s/^package:[[:space:]]+name='([^']+)'.*/\1/p" <<< "$PKG_LINE")
+            if [[ -z "$PKG_NAME" ]]; then
+              PKG_NAME=$(sed -nE 's/^package:[[:space:]]+name="([^"]+)".*/\1/p' <<< "$PKG_LINE")
+            fi
+          fi
+
+          if [[ -z "$PKG_NAME" && -x "$APKANALYZER" ]]; then
+            PKG_NAME=$("$APKANALYZER" manifest application-id "$REL_APK" | tr -d '[:space:]')
+          fi
+
+          if [[ -z "$PKG_NAME" ]]; then
+            echo "::error::Could not determine release APK package name using aapt2 or apkanalyzer."
             exit 1
           fi
-          PKG_NAME=$("$AAPT2" dump badging "$REL_APK" | sed -n "s/^package:.*name='\([^']*\)'.*/\1/p" | head -n 1)
-          echo "Release APK package name: $PKG_NAME"
+
+          echo "Detected Release APK package name: $PKG_NAME"
           if [[ "$PKG_NAME" != "com.thewayyer.moreframex" ]]; then
             echo "::error::Expected release package name 'com.thewayyer.moreframex', got '$PKG_NAME'."
             exit 1

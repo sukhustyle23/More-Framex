@@ -62,15 +62,33 @@ jobs:
           fi
           cp "$APK_PATH" app/build/outputs/apk/debug/MoreFrameX-debug.apk
           echo "Verified Debug APK: app/build/outputs/apk/debug/MoreFrameX-debug.apk ($(stat -c%s app/build/outputs/apk/debug/MoreFrameX-debug.apk) bytes)"
-          AAPT2="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}/build-tools/35.0.0/aapt2"
-          if [[ ! -x "$AAPT2" ]]; then
-            echo "::error::aapt2 not found at $AAPT2; cannot verify APK package name."
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          APKANALYZER="${SDK_ROOT}/cmdline-tools/latest/bin/apkanalyzer"
+          AAPT2="${SDK_ROOT}/build-tools/35.0.0/aapt2"
+          PKG_NAME=""
+
+          if [[ -x "$AAPT2" ]]; then
+            BADGING=$("$AAPT2" dump badging app/build/outputs/apk/debug/MoreFrameX-debug.apk)
+            PKG_LINE=$(sed -n '/^package:/{p;q;}' <<< "$BADGING")
+            echo "$PKG_LINE"
+            PKG_NAME=$(sed -nE "s/^package:[[:space:]]+name='([^']+)'.*/\1/p" <<< "$PKG_LINE")
+            if [[ -z "$PKG_NAME" ]]; then
+              PKG_NAME=$(sed -nE 's/^package:[[:space:]]+name="([^"]+)".*/\1/p' <<< "$PKG_LINE")
+            fi
+          fi
+
+          if [[ -z "$PKG_NAME" && -x "$APKANALYZER" ]]; then
+            PKG_NAME=$("$APKANALYZER" manifest application-id app/build/outputs/apk/debug/MoreFrameX-debug.apk | tr -d '[:space:]')
+          fi
+
+          if [[ -z "$PKG_NAME" ]]; then
+            echo "::error::Could not determine APK package name using aapt2 or apkanalyzer."
             exit 1
           fi
-          PKG_NAME=$("$AAPT2" dump badging app/build/outputs/apk/debug/MoreFrameX-debug.apk | sed -n "s/^package:.*name='\([^']*\)'.*/\1/p" | head -n 1)
-          echo "Verified APK package name: $PKG_NAME"
+
+          echo "Detected APK package name: $PKG_NAME"
           if [[ "$PKG_NAME" != "com.thewayyer.moreframex" && "$PKG_NAME" != "com.thewayyer.moreframex.debug" ]]; then
-            echo "::error::Unexpected APK package name '$PKG_NAME'."
+            echo "::error::Unexpected APK package name '$PKG_NAME'. Expected 'com.thewayyer.moreframex' (or 'com.thewayyer.moreframex.debug' for debug builds)."
             exit 1
           fi
 
