@@ -107,12 +107,19 @@ object VideoProcessingPipeline {
             // Inspect optional audio track for synchronized passthrough
             var audioTrackIndex = -1
             var muxAudioTrack = -1
+            var audioMaxInputSize = 128 * 1024
             audioExtractor.setDataSource(context, inputUri, null)
             for (i in 0 until audioExtractor.trackCount) {
                 val fmt = audioExtractor.getTrackFormat(i)
                 val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
                 if (mime.startsWith("audio/")) {
                     audioTrackIndex = i
+                    if (fmt.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                        val reported = fmt.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
+                        if (reported > audioMaxInputSize) {
+                            audioMaxInputSize = reported.coerceAtMost(2 * 1024 * 1024)
+                        }
+                    }
                     audioExtractor.selectTrack(i)
                     muxAudioTrack = muxer.addTrack(fmt)
                     break
@@ -132,50 +139,99 @@ object VideoProcessingPipeline {
             var ptsUs = 0L
             val startTimeNs = System.nanoTime()
 
+            var lastVideoPtsUs = -1L
+
             fun drainEncoder(endOfStream: Boolean) {
-                if (endOfStream) {
-                    val idx = encoder!!.dequeueInputBuffer(10_000)
-                    if (idx >= 0) {
-                        encoder!!.queueInputBuffer(idx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
-                    }
-                }
+                val activeEncoder = encoder ?: return
+                var eosQueued = !endOfStream
+                var eosQueueAttempts = 0
+                var idleOutputAttempts = 0
+
                 while (true) {
-                    val outIdx = encoder!!.dequeueOutputBuffer(bufferInfo, 10_000)
+                    if (!eosQueued) {
+                        val idx = activeEncoder.dequeueInputBuffer(10_000)
+                        if (idx >= 0) {
+                            activeEncoder.queueInputBuffer(idx, 0, 0, ptsUs, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            eosQueued = true
+                        } else {
+                            eosQueueAttempts++
+                        }
+                    }
+
+                    val outIdx = activeEncoder.dequeueOutputBuffer(bufferInfo, 10_000)
                     when {
-                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!endOfStream) return
+                        outIdx == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                            if (!endOfStream) return
+                            idleOutputAttempts++
+                            if ((eosQueued && idleOutputAttempts >= 200) || (!eosQueued && eosQueueAttempts >= 100)) {
+                                return
+                            }
+                        }
                         outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                            muxVideoTrack = muxer!!.addTrack(encoder!!.outputFormat)
-                            muxer!!.start()
-                            muxerStarted = true
+                            if (!muxerStarted) {
+                                muxVideoTrack = muxer!!.addTrack(activeEncoder.outputFormat)
+                                muxer!!.start()
+                                muxerStarted = true
+                            }
                         }
                         outIdx >= 0 -> {
-                            val encoded = encoder!!.getOutputBuffer(outIdx) ?: continue
-                            if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
-                                bufferInfo.size = 0
+                            idleOutputAttempts = 0
+                            val sawEos = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                            try {
+                                val encoded = activeEncoder.getOutputBuffer(outIdx)
+                                if (encoded != null) {
+                                    if ((bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                        bufferInfo.size = 0
+                                    }
+                                    if (bufferInfo.size > 0 && muxerStarted && muxVideoTrack >= 0) {
+                                        val safePts = if (bufferInfo.presentationTimeUs < 0L) {
+                                            if (lastVideoPtsUs >= 0L) lastVideoPtsUs else 0L
+                                        } else if (lastVideoPtsUs >= 0L && bufferInfo.presentationTimeUs < lastVideoPtsUs) {
+                                            lastVideoPtsUs
+                                        } else {
+                                            bufferInfo.presentationTimeUs
+                                        }
+                                        bufferInfo.presentationTimeUs = safePts
+                                        lastVideoPtsUs = safePts
+                                        encoded.position(bufferInfo.offset)
+                                        encoded.limit(bufferInfo.offset + bufferInfo.size)
+                                        muxer!!.writeSampleData(muxVideoTrack, encoded, bufferInfo)
+                                    }
+                                }
+                            } finally {
+                                activeEncoder.releaseOutputBuffer(outIdx, false)
                             }
-                            if (bufferInfo.size > 0 && muxerStarted) {
-                                encoded.position(bufferInfo.offset)
-                                encoded.limit(bufferInfo.offset + bufferInfo.size)
-                                muxer!!.writeSampleData(muxVideoTrack, encoded, bufferInfo)
-                            }
-                            encoder!!.releaseOutputBuffer(outIdx, false)
-                            if (bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+                            if (sawEos) return
                         }
                     }
                 }
             }
 
             fun encodeArgb(pixels: IntArray) {
+                val activeEncoder = encoder ?: return
                 argbToNv12(pixels, outW, outH, yuvBuf)
-                val inIdx = encoder!!.dequeueInputBuffer(10_000)
-                if (inIdx >= 0) {
-                    val buf = encoder!!.getInputBuffer(inIdx) ?: return
-                    buf.clear()
-                    buf.put(yuvBuf)
-                    encoder!!.queueInputBuffer(inIdx, 0, yuvBuf.size, ptsUs, 0)
-                    ptsUs += frameIntervalUs
-                    framesWritten++
+                var inIdx = activeEncoder.dequeueInputBuffer(10_000)
+                var retries = 0
+                while (inIdx < 0 && retries < 20) {
+                    drainEncoder(false)
+                    inIdx = activeEncoder.dequeueInputBuffer(10_000)
+                    retries++
                 }
+                if (inIdx < 0) {
+                    throw IllegalStateException("Video encoder input buffer remained unavailable.")
+                }
+                val buf = activeEncoder.getInputBuffer(inIdx)
+                    ?: throw IllegalStateException("Video encoder returned a null input buffer.")
+                buf.clear()
+                if (buf.remaining() < yuvBuf.size) {
+                    throw IllegalStateException(
+                        "Encoder input buffer (${buf.remaining()} bytes) is smaller than frame (${yuvBuf.size} bytes)."
+                    )
+                }
+                buf.put(yuvBuf)
+                activeEncoder.queueInputBuffer(inIdx, 0, yuvBuf.size, ptsUs, 0)
+                ptsUs += frameIntervalUs
+                framesWritten++
                 drainEncoder(false)
             }
 
@@ -230,15 +286,39 @@ object VideoProcessingPipeline {
 
             // Copy synchronized audio samples when source contains a compatible audio track
             if (audioTrackIndex >= 0 && muxerStarted && muxAudioTrack >= 0) {
-                val audioBuf = ByteBuffer.allocate(128 * 1024)
+                val audioBuf = ByteBuffer.allocate(audioMaxInputSize)
                 val audioInfo = MediaCodec.BufferInfo()
+                var lastAudioPtsUs = -1L
                 while (true) {
+                    audioBuf.clear()
                     val sampleSize = audioExtractor.readSampleData(audioBuf, 0)
                     if (sampleSize < 0) break
+
+                    val extractorFlags = audioExtractor.sampleFlags
+                    if (MediaFlagTranslator.isEncrypted(extractorFlags)) {
+                        audioExtractor.advance()
+                        continue
+                    }
+
+                    val sampleTimeUs = audioExtractor.sampleTime
+                    if (sampleTimeUs < 0L) {
+                        audioExtractor.advance()
+                        continue
+                    }
+
+                    val safeAudioPtsUs = if (lastAudioPtsUs >= 0L && sampleTimeUs < lastAudioPtsUs) {
+                        lastAudioPtsUs
+                    } else {
+                        sampleTimeUs
+                    }
+                    lastAudioPtsUs = safeAudioPtsUs
+
+                    audioBuf.position(0)
+                    audioBuf.limit(sampleSize)
                     audioInfo.offset = 0
                     audioInfo.size = sampleSize
-                    audioInfo.presentationTimeUs = audioExtractor.sampleTime
-                    audioInfo.flags = audioExtractor.sampleFlags
+                    audioInfo.presentationTimeUs = safeAudioPtsUs
+                    audioInfo.flags = MediaFlagTranslator.toMediaCodecBufferFlags(extractorFlags)
                     muxer.writeSampleData(muxAudioTrack, audioBuf, audioInfo)
                     audioExtractor.advance()
                 }
