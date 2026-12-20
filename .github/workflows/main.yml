@@ -1,42 +1,41 @@
 name: More FrameX Android Build
 
-on:
+‘on’:
 workflow_dispatch:
 push:
-branches: [main]
+branches:
+- main
 
 permissions:
 contents: read
 
 jobs:
 build:
+name: Build Android APK
 runs-on: ubuntu-latest
-steps:
-- name: Checkout repository
-uses: actions/checkout@v4
 
-  - name: Set up Java
+steps:
+  - name: Checkout source
+    uses: actions/checkout@v4
+  - name: Setup Java
     uses: actions/setup-java@v4
     with:
-      distribution: temurin
+      distribution: 'temurin'
       java-version: '17'
-  - name: Set up Android SDK
+  - name: Setup Android SDK
     uses: android-actions/setup-android@v3
-  - name: Install SDK
+  - name: Install Android SDK
     run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-  - name: Locate Android project
+  - name: Build and test More FrameX
     run: |
       if [ -f android-app/gradlew ]; then
-        echo "PROJECT_DIR=android-app" >> "$GITHUB_ENV"
+        cd android-app
       elif [ -f gradlew ]; then
-        echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+        cd .
       else
-        echo "Android Gradle project not found"
+        echo "ERROR: Android Gradle project not found"
         exit 1
       fi
-  - name: Build and test
-    run: |
-      cd "$PROJECT_DIR"
       chmod +x gradlew
       ./gradlew --no-daemon testDebugUnitTest lint assembleDebug
   - name: Upload APK
