@@ -1,47 +1,86 @@
-name: More FrameX Android Build
+name: More FrameX - Native Android Build
 
-'on':
-  workflow_dispatch:
-  push:
-    branches:
-      - main
+on:
+workflow_dispatch:
+push:
+branches:
+- main
+
+permissions:
+contents: read
+
+concurrency:
+group: more-framex-android-build
+cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
+build:
+name: Compile and Test More FrameX
+runs-on: ubuntu-latest
+timeout-minutes: 60
 
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Java
-        uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK
-        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
-
-      - name: Build APK
-        run: |
-          if [ -f android-app/gradlew ]; then
-            cd android-app
-          elif [ -f gradlew ]; then
-            :
-          else
-            echo "Android project not found"
-            exit 1
-          fi
-          chmod +x gradlew
-          ./gradlew assembleDebug
-
-      - name: Upload APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: MoreFrameX-debug-APK
-          path: "**/build/outputs/apk/debug/*.apk"
-          if-no-files-found: error
+steps:
+  - name: Checkout Android source
+    uses: actions/checkout@v7
+  - name: Install Java 17
+    uses: actions/setup-java@v6
+    with:
+      distribution: temurin
+      java-version: '17'
+  - name: Configure Android SDK
+    uses: android-actions/setup-android@v4
+  - name: Install Android SDK packages
+    run: |
+      sdkmanager --install \
+        "platform-tools" \
+        "platforms;android-35" \
+        "build-tools;35.0.0"
+      yes | sdkmanager --licenses || true
+  - name: Locate native Android project
+    shell: bash
+    run: |
+      if [ -f android-app/gradlew ]; then
+        echo "PROJECT_DIR=android-app" >> "$GITHUB_ENV"
+      elif [ -f gradlew ]; then
+        echo "PROJECT_DIR=." >> "$GITHUB_ENV"
+      else
+        echo "::error::No Gradle wrapper found. Check Android project location."
+        exit 1
+      fi
+  - name: Verify Java and Gradle
+    run: |
+      java -version
+      cd "$PROJECT_DIR"
+      chmod +x gradlew
+      ./gradlew --version
+  - name: Run Android unit tests
+    run: |
+      cd "$PROJECT_DIR"
+      ./gradlew --no-daemon test
+  - name: Run Android lint
+    run: |
+      cd "$PROJECT_DIR"
+      ./gradlew --no-daemon lint
+  - name: Build installable debug APK
+    run: |
+      cd "$PROJECT_DIR"
+      ./gradlew --no-daemon assembleDebug
+  - name: Verify APK exists
+    shell: bash
+    run: |
+      APK=$(find "$PROJECT_DIR" -type f \
+        -path '*/build/outputs/apk/debug/*.apk' \
+        | head -n 1)
+      if [ -z "$APK" ]; then
+        echo "::error::APK was not generated."
+        exit 1
+      fi
+      echo "APK_PATH=$APK" >> "$GITHUB_ENV"
+      ls -lh "$APK"
+  - name: Upload More FrameX APK
+    uses: actions/upload-artifact@v7
+    with:
+      name: MoreFrameX-Android-APK
+      path: ${{ env.APK_PATH }}
+      if-no-files-found: error
+      retention-days: 14
