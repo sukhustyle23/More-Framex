@@ -29,13 +29,14 @@ class AppLogicTest {
     }
 
     @Test
-    fun redmiSafetyClampEnforcesCaps() {
-        val perf = DefaultProfiles.builtIns().first { it.id == "preset-performance" }
-        val clamped = perf.config.clampedForRedmiY1(true)
-        assertEquals(480, clamped.resolutionCap)
-        assertEquals(16, clamped.blockSize)
-        assertEquals(30, clamped.targetFpsCap)
-        assertTrue(clamped.thermalSafeGuard)
+    fun ultraProfileUnlocksFullPowerSettings() {
+        val ultra = DefaultProfiles.builtIns().first { it.id == "preset-performance" }
+        assertEquals(2160, ultra.config.resolutionCap)
+        assertEquals(120, ultra.config.targetFpsCap)
+        assertEquals(4, ultra.config.fpsMultiplier)
+        assertEquals(8, ultra.config.blockSize)
+        assertEquals(16, ultra.config.searchRadius)
+        assertEquals(VideoCodecOption.HEVC, ultra.config.codec)
     }
 
     @Test
@@ -48,7 +49,7 @@ class AppLogicTest {
     }
 
     @Test
-    fun highSpecPresetsGateByRedmiSafeModeAndEncoderLimits() {
+    fun highSpecPresetsGateByRealEncoderLimits() {
         val presets = HighSpecPresets.all()
         assertEquals(7, presets.size)
 
@@ -79,9 +80,8 @@ class AppLogicTest {
 
         val fhd60 = presets.first { it.id == "hs-fhd-60" }
         val uhd120 = presets.first { it.id == "hs-4k-120" }
-        assertEquals(PresetSupportStatus.UNSUPPORTED, caps.evaluatePreset(fhd60, true).first)
-        assertEquals(PresetSupportStatus.SUPPORTED, caps.evaluatePreset(fhd60, false).first)
-        assertEquals(PresetSupportStatus.UNSUPPORTED, caps.evaluatePreset(uhd120, false).first)
+        assertEquals(PresetSupportStatus.SUPPORTED, caps.evaluatePreset(fhd60).first)
+        assertEquals(PresetSupportStatus.UNSUPPORTED, caps.evaluatePreset(uhd120).first)
     }
 
     @Test

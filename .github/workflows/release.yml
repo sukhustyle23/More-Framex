@@ -1,0 +1,308 @@
+name: More FrameX Android Release APK
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Semantic version tag to publish (e.g., v1.0.0, v1.1.0)'
+        required: true
+        type: string
+        default: 'v1.0.0'
+      prerelease:
+        description: 'Mark release as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    name: Test, Lint, Build, Verify & Publish Release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Resolve semantic version and release metadata
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            RAW_TAG="${{ inputs.release_tag }}"
+            IS_PRE="${{ inputs.prerelease }}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+            if [[ "$RAW_TAG" == *-* ]]; then
+              IS_PRE="true"
+            else
+              IS_PRE="false"
+            fi
+          fi
+
+          if [[ ! "$RAW_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semantic version tag '$RAW_TAG'. Expected format like v1.0.0 or v1.1.0."
+            exit 1
+          fi
+
+          VERSION_NAME="${RAW_TAG#v}"
+          BASE_VER="${VERSION_NAME%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+          VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          if (( VERSION_CODE < 1 )); then
+            VERSION_CODE=1
+          fi
+
+          echo "Release tag:  $RAW_TAG"
+          echo "versionName:  $VERSION_NAME"
+          echo "versionCode:  $VERSION_CODE"
+          echo "prerelease:   $IS_PRE"
+
+          echo "tag=$RAW_TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$IS_PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Verify existing GitHub Release will not be overwritten
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::Release '$TAG' already exists. Refusing to overwrite previous releases. Bump the semantic version tag."
+            exit 1
+          fi
+
+      - name: Locate Android Gradle project and verify wrapper
+        id: detect
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="android-app"
+          if [[ ! -f "$PROJECT_DIR/settings.gradle.kts" && ! -f "$PROJECT_DIR/settings.gradle" ]]; then
+            echo "::error::Android Gradle project not found in '$PROJECT_DIR'."
+            exit 1
+          fi
+          for f in "gradlew" "gradlew.bat" "gradle/wrapper/gradle-wrapper.jar" "gradle/wrapper/gradle-wrapper.properties"; do
+            if [[ ! -f "$PROJECT_DIR/$f" ]]; then
+              echo "::error::Missing Gradle wrapper file: $PROJECT_DIR/$f"
+              exit 1
+            fi
+          done
+          chmod +x "$PROJECT_DIR/gradlew"
+          echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK (API 35)
+        uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0"
+
+      - name: Configure Gradle caching & wrapper validation
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: true
+
+      - name: Run unit tests
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -PversionName="${{ steps.meta.outputs.version_name }}" \
+            -PversionCode="${{ steps.meta.outputs.version_code }}" \
+            :app:testDebugUnitTest
+
+      - name: Run Android Lint
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -PversionName="${{ steps.meta.outputs.version_name }}" \
+            -PversionCode="${{ steps.meta.outputs.version_code }}" \
+            :app:lintDebug
+
+      - name: Configure Android signing from GitHub secrets (if all 4 are set)
+        id: signing
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > app/release.jks
+            cat <<EOF > keystore.properties
+          storeFile=release.jks
+          storePassword=${ANDROID_KEYSTORE_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          EOF
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Signing configured from repository secrets."
+          else
+            rm -f app/release.jks keystore.properties
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD) not all configured. Building clearly labelled unsigned release APK."
+          fi
+
+      - name: Build release APK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          ./gradlew --no-daemon --stacktrace \
+            -PversionName="${{ steps.meta.outputs.version_name }}" \
+            -PversionCode="${{ steps.meta.outputs.version_code }}" \
+            :app:assembleRelease
+
+      - name: Verify APK, package name, and generate SHA-256 checksum
+        id: verify
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.meta.outputs.tag }}"
+          IS_SIGNED="${{ steps.signing.outputs.signed }}"
+
+          FOUND_APK=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" 2>/dev/null | sort | head -n 1 || true)
+          if [[ -z "$FOUND_APK" || ! -s "$FOUND_APK" ]]; then
+            echo "::error::Release APK was not generated or is empty."
+            ls -la app/build/outputs/apk/release/ 2>&1 || true
+            exit 1
+          fi
+
+          if [[ "$IS_SIGNED" == "true" ]]; then
+            OUT_NAME="MoreFrameX-${TAG}-release.apk"
+            SIGN_NOTE="Signed release APK (verified signing secrets)."
+          else
+            OUT_NAME="MoreFrameX-${TAG}-unsigned-release.apk"
+            SIGN_NOTE="UNSIGNED release APK (signing secrets were not configured in GitHub Actions)."
+          fi
+
+          mkdir -p release-dist
+          OUT_APK="release-dist/${OUT_NAME}"
+          cp "$FOUND_APK" "$OUT_APK"
+
+          SIZE_BYTES=$(stat -c%s "$OUT_APK")
+          if (( SIZE_BYTES < 100000 )); then
+            echo "::error::APK size (${SIZE_BYTES} bytes) looks invalid/corrupted."
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-}}"
+          AAPT2="${SDK_ROOT}/build-tools/35.0.0/aapt2"
+          APKANALYZER="${SDK_ROOT}/cmdline-tools/latest/bin/apkanalyzer"
+          PKG_NAME=""
+
+          if [[ -x "$AAPT2" ]]; then
+            BADGING=$("$AAPT2" dump badging "$OUT_APK")
+            PKG_LINE=$(sed -n '/^package:/{p;q;}' <<< "$BADGING")
+            echo "$PKG_LINE"
+            PKG_NAME=$(sed -nE "s/^package:[[:space:]]+name='([^']+)'.*/\1/p" <<< "$PKG_LINE")
+          fi
+          if [[ -z "$PKG_NAME" && -x "$APKANALYZER" ]]; then
+            PKG_NAME=$("$APKANALYZER" manifest application-id "$OUT_APK" | tr -d '[:space:]')
+          fi
+
+          if [[ "$PKG_NAME" != "com.thewayyer.moreframex" ]]; then
+            echo "::error::Expected package name 'com.thewayyer.moreframex', got '${PKG_NAME:-empty}'."
+            exit 1
+          fi
+
+          (cd release-dist && sha256sum "$OUT_NAME" > SHA256SUMS.txt)
+          CHECKSUM=$(awk '{print $1}' release-dist/SHA256SUMS.txt)
+          echo "Verified APK: $OUT_NAME ($SIZE_BYTES bytes)"
+          echo "Package:      $PKG_NAME"
+          echo "SHA-256:      $CHECKSUM"
+          echo "Status:       $SIGN_NOTE"
+
+          echo "apk_file=${{ steps.detect.outputs.project_dir }}/$OUT_APK" >> "$GITHUB_OUTPUT"
+          echo "apk_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "sums_file=${{ steps.detect.outputs.project_dir }}/release-dist/SHA256SUMS.txt" >> "$GITHUB_OUTPUT"
+          echo "sha256=$CHECKSUM" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$SIZE_BYTES" >> "$GITHUB_OUTPUT"
+          echo "sign_note=$SIGN_NOTE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Release APK & Checksum workflow artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: MoreFrameX-${{ steps.meta.outputs.tag }}-apk
+          path: |
+            ${{ steps.verify.outputs.apk_file }}
+            ${{ steps.verify.outputs.sums_file }}
+          if-no-files-found: error
+
+      - name: Generate Release Notes
+        shell: bash
+        run: |
+          cat <<EOF > release-notes.md
+          # More FrameX ${{ steps.meta.outputs.tag }}
+
+          **Company:** Thewayyer  
+          **Package ID:** \`com.thewayyer.moreframex\`  
+          **Artifact:** \`${{ steps.verify.outputs.apk_name }}\` (${{ steps.verify.outputs.size_bytes }} bytes)  
+          **Build Status:** ${{ steps.verify.outputs.sign_note }}  
+          **SHA-256:** \`${{ steps.verify.outputs.sha256 }}\`
+
+          ## Supported Android Requirements
+          - Android 8.0 Oreo (API 26) or newer (targetSdk 35)
+          - Recommended: 2 GB+ RAM (Low Memory Mode available for 2–3 GB devices including Xiaomi Redmi Y1)
+          - 100% offline processing — no cloud API key or root required
+
+          ## New Features in This Release
+          - **Advanced Enhancement Studio:** Local AI-free sharpness, edge enhancement, texture preservation, HDR-style tone mapping, highlight/shadow recovery, dehazing, gamma, vibrance, exposure, temperature, tint, and RGB channel controls.
+          - **Noise Reduction Studio:** Spatial edge-preserving NR, motion-aware temporal denoise, 8×8 compression deblocking, and grain control.
+          - **Frame Interpolation Lab:** 2×, 3×, and 4× motion-compensated frame generation with motion-quality presets, scene-cut detection, anti-duplication, and VFR handling.
+          - **Batch Processing Queue:** Add multiple local clips, pause/resume/cancel jobs, and inspect detailed error logs.
+          - **Optimization Modes & 7 Presets:** Balanced, Maximum Quality, Smooth Motion, Gaming Preview, Low Memory, High Resolution, and Custom.
+          - **Fixed Back Navigation:** Proper Jetpack Compose \`BackHandler\`, \`rememberSaveable\` route stack, duplicate-gesture debounce, and active-processing exit confirmation dialog.
+
+          ## Known Limitations
+          - Live Screen Processing uses Android's \`MediaProjection\` API; Android forbids reading internal FPS counters of external games or injecting frames into other apps.
+          - Hardware 4K / 120 FPS encoding depends strictly on the device's \`MediaCodec\` encoder capabilities.
+          - Unsigned APKs cannot be installed directly over signed builds without re-signing.
+
+          ## Installation Instructions
+          1. Download \`${{ steps.verify.outputs.apk_name }}\` and \`SHA256SUMS.txt\`.
+          2. Verify the download with \`sha256sum -c SHA256SUMS.txt\`.
+          3. On Android, allow installation from your browser/file manager when prompted, then open the APK to install.
+          EOF
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXTRA_ARGS=()
+          if [[ "${{ steps.meta.outputs.prerelease }}" == "true" ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          gh release create "${{ steps.meta.outputs.tag }}" \
+            "${{ steps.verify.outputs.apk_file }}" \
+            "${{ steps.verify.outputs.sums_file }}" \
+            --title "More FrameX ${{ steps.meta.outputs.tag }}" \
+            --notes-file release-notes.md \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Clean up temporary keystore files
+        if: always()
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: rm -f app/release.jks keystore.properties

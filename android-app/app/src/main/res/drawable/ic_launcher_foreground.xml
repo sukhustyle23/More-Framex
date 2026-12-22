@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Outer X-Engine machined frame -->
+    <path
+        android:strokeColor="#3B82F6"
+        android:strokeWidth="3.2"
+        android:fillColor="#0F172A"
+        android:pathData="M34,26 L74,26 Q82,26 82,34 L82,74 Q82,82 74,82 L34,82 Q26,82 26,74 L26,34 Q26,26 34,26 Z" />
+    <!-- Cyan & purple X emblem -->
+    <path
+        android:strokeColor="#22D3EE"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:pathData="M39,39 L69,69" />
+    <path
+        android:strokeColor="#8B5CF6"
+        android:strokeWidth="6.5"
+        android:strokeLineCap="round"
+        android:pathData="M69,39 L39,69" />
+    <!-- Center core dot -->
+    <path
+        android:fillColor="#F1F5F9"
+        android:pathData="M54,48 A6,6 0 1,1 53.9,48 Z" />
+</vector>
